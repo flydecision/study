@@ -465,6 +465,48 @@
             </table>
         </div>
 
+        <!-- ============ AROMEHD: CELDA ACTUAL vs CELDA POR ALTITUD ============ -->
+        <div class="section-card" id="seccion-arome-celda">
+            <h2>⛰️ AromeHD: Current Grid Cell vs. Altitude-Matched Grid Cell</h2>
+            <div class="section-desc">Compares the AromeHD forecast FlyDecision uses today (<b>current</b>: the grid cell closest to the takeoff, whatever its altitude) with the one it would use after the proposed change (<b>new</b>: when the closest cell is more than 100&nbsp;m above or below the takeoff, a neighbouring cell with a more similar altitude). Both forecasts come from the same AromeHD run that was in use at each data capture, and both are checked against the same station measurement. Only monitored takeoffs whose cell would change are included; for all the others the forecast stays the same. <span id="arome-celda-periodo"></span></div>
+            <div id="arome-celda-resumen" style="margin-bottom:12px;"></div>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Horizon</th><th>n (wind / gust / dir)</th>
+                        <th>Average – Current</th><th>Average – New</th>
+                        <th>Gust – Current</th><th>Gust – New</th>
+                        <th>Direction – Current</th><th>Direction – New</th>
+                    </tr>
+                </thead>
+                <tbody id="tabla-arome-celda-horizontes"><tr><td colspan="8" style="text-align:center;">Loading…</td></tr></tbody>
+            </table>
+            <h3 style="margin-top:22px; font-size:1.1rem;">By direction disagreement between the two cells</h3>
+            <div class="section-desc">Both horizons pooled. Shows which cell is right when they forecast different wind directions.</div>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Disagreement</th><th>n (wind / gust / dir)</th>
+                        <th>Average – Current</th><th>Average – New</th>
+                        <th>Gust – Current</th><th>Gust – New</th>
+                        <th>Direction – Current</th><th>Direction – New</th>
+                    </tr>
+                </thead>
+                <tbody id="tabla-arome-celda-desacuerdo"><tr><td colspan="8" style="text-align:center;">Loading…</td></tr></tbody>
+            </table>
+            <h3 style="margin-top:22px; font-size:1.1rem;">By takeoff</h3>
+            <div class="section-desc">Both horizons pooled, sorted from the largest improvement to the largest worsening in Global Score (0 to 10, higher is better).</div>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Takeoff</th><th>Current cell</th><th>New cell</th><th>n (wind / gust / dir)</th>
+                        <th>Average MAE<br>current → new</th><th>Gust MAE<br>current → new</th><th>Direction MAE<br>current → new</th><th>Global Score<br>current → new</th>
+                    </tr>
+                </thead>
+                <tbody id="tabla-arome-celda-despegues"><tr><td colspan="8" style="text-align:center;">Loading…</td></tr></tbody>
+            </table>
+        </div>
+
         <!-- ============ BASE DE NUBE vs METAR ============ -->
         <div class="section-card" id="seccion-nubes">
             <h2>☁️ Cloud Base: Forecast vs. METAR</h2>
@@ -674,6 +716,7 @@ async function cargarEstudio() {
         renderResumenGlobal();
         renderTablaHorizontes();
         renderComparativaEcmwf();
+        cargarAromeCelda(); // ⛰️ independiente: si falta estudio_arome_celda.json, la sección lo indica y el resto sigue
         cargarNubes(); // ☁️ independiente: si falta estudio_nubes.csv, la sección lo indica y el resto sigue
 
         // Se muestra ya el panel con las tablas principales y se deja que el navegador lo pinte;
@@ -697,6 +740,113 @@ async function cargarEstudio() {
             `;
         }
     }
+}
+
+/* ---------------------------------------------------------------------
+ * ⛰️ AROMEHD: CELDA ACTUAL vs CELDA POR ALTITUD (estudio_arome_celda.json)
+ * ------------------------------------------------------------------- */
+// estudio_arome_celda.json trae, por despegue y captura, [media, racha, dir] de la celda actual y de la nueva a +6 h y a +24 h:
+// [6h actual ×3, 6h nueva ×3, 24h actual ×3, 24h nueva ×3]. La medida real sale de CRUCES (estudio.csv).
+async function cargarAromeCelda() {
+    const tbH = document.getElementById('tabla-arome-celda-horizontes');
+    const tbD = document.getElementById('tabla-arome-celda-desacuerdo');
+    const tbL = document.getElementById('tabla-arome-celda-despegues');
+    if (!tbH || !tbD || !tbL) return;
+
+    let datos = null;
+    try {
+        const res = await fetch('estudio_arome_celda.json?t=' + Date.now());
+        if (res.ok) datos = await res.json();
+    } catch (e) { console.warn('Could not load estudio_arome_celda.json', e); }
+
+    const cruces = { '6': [], '24': [] };
+    if (datos) {
+        const indice = new Map(datos.capturas.map((c, i) => [c, i]));
+        ['6', '24'].forEach((h, nh) => {
+            CRUCES[h].forEach(it => {
+                const fila = datos.datos[it.idDespegue]?.[indice.get(`${it.fecha}|${it.hora}`)];
+                const a = it.modelos.AromeHD;
+                if (!fila || a.mediaPred === null) return;
+                const act = fila.slice(nh * 6, nh * 6 + 3), nue = fila.slice(nh * 6 + 3, nh * 6 + 6);
+                // Garantía de que se compara la misma pasada del modelo: lo recalculado para la celda actual
+                // tiene que ser idéntico a lo que Fly Decision guardó en estudio.csv; si no, se descarta la muestra
+                if (act[0] !== a.mediaPred || act[1] !== a.rachaPred || a.dirPred === null || act[2] % 360 !== a.dirPred % 360 || nue[0] === null) return;
+                cruces[h].push({
+                    idDespegue: it.idDespegue, lugar: it.lugar, fecha: it.fecha,
+                    desacuerdo: angularDiff(act[2], nue[2]),
+                    modelos: {
+                        actual: a,
+                        nueva: {
+                            mediaErr: Math.abs(nue[0] - it.real.viento), mediaBias: nue[0] - it.real.viento,
+                            rachaErr: a.rachaErr !== null && nue[1] !== null ? Math.abs(nue[1] - it.real.racha) : null,
+                            rachaBias: a.rachaErr !== null && nue[1] !== null ? nue[1] - it.real.racha : null,
+                            // Mismo umbral de calma que el resto del estudio: solo si la celda actual tiene error de dirección válido
+                            dirErr: a.dirErr !== null ? angularDiff(nue[2], it.real.dir) : null,
+                            dirBias: a.dirErr !== null ? signedAngularDiff(nue[2], it.real.dir) : null
+                        }
+                    }
+                });
+            });
+        });
+    }
+    const todos = [...cruces['6'], ...cruces['24']];
+    if (todos.length === 0) {
+        [tbH, tbD, tbL].forEach(tb => { tb.innerHTML = '<tr><td colspan="8" style="text-align:center;">No data yet</td></tr>'; });
+        return;
+    }
+
+    const resumen = lista => {
+        const r = {};
+        ['viento', 'racha', 'dir'].forEach(p => {
+            const l = lista.filter(it => it.modelos.actual[PARAMS[p]] !== null && it.modelos.nueva[PARAMS[p]] !== null);
+            r[p] = { n: l.length, actual: statsModelo(l, 'actual', p), nueva: statsModelo(l, 'nueva', p) };
+        });
+        return r;
+    };
+    const nTxt = r => `${r.viento.n} / ${r.racha.n} / ${r.dir.n}`;
+    const filaTabla = (titulo, lista) => {
+        if (lista.length === 0) return `<tr><td><b>${titulo}</b></td><td colspan="7" style="text-align:center;">No data yet</td></tr>`;
+        const r = resumen(lista);
+        const celdas = ['viento', 'racha', 'dir'].map(p => ['actual', 'nueva'].map(c => {
+            const s = r[p][c], otra = r[p][c === 'actual' ? 'nueva' : 'actual'];
+            const gana = s.mae !== null && s.mae < otra.mae, medalla = gana ? '🥇 ' : '';
+            return `<td class="${gana ? 'cell-winner' : ''}">${p === 'dir' ? fmtDir(s.mae, s.bias, medalla, s.rmse) : fmtNum(s.mae, s.bias, ' km/h', medalla, s.rmse)}</td>`;
+        }).join('')).join('');
+        return `<tr><td><b>${titulo}</b></td><td>${nTxt(r)}</td>${celdas}</tr>`;
+    };
+
+    tbH.innerHTML = filaTabla(horizLabel('6'), cruces['6']) + filaTabla(horizLabel('24'), cruces['24']) + filaTabla('Both', todos);
+    tbD.innerHTML = filaTabla('&lt; 30°', todos.filter(it => it.desacuerdo < 30))
+        + filaTabla('30–90°', todos.filter(it => it.desacuerdo >= 30 && it.desacuerdo <= 90))
+        + filaTabla('&gt; 90°', todos.filter(it => it.desacuerdo > 90));
+
+    // Por despegue
+    const porDespegue = {};
+    todos.forEach(it => (porDespegue[it.idDespegue] = porDespegue[it.idDespegue] || []).push(it));
+    const celdaTxt = (c, alt) => `${c.alt} m <small>(${c.alt - alt > 0 ? '+' : ''}${c.alt - alt} m)</small>`;
+    const cambio = (a, b, dec, ud, mejorAlto = false) => {
+        if (a === null || b === null) return '-';
+        const ta = a.toFixed(dec), tb = b.toFixed(dec);
+        const color = ta === tb ? '' : ((b > a) === mejorAlto ? 'color:#27ae60;' : 'color:#c0392b;');
+        return `${ta} → <b style="${color}">${tb}</b>${ud}`;
+    };
+    const filas = datos.despegues.filter(d => porDespegue[d.id]).map(d => {
+        const lista = porDespegue[d.id], r = resumen(lista);
+        const nota = c => calcularNotaGlobal(r.viento[c].mae, r.racha[c].mae, r.dir[c].mae);
+        return { d, lugar: lista[0].lugar, r, na: nota('actual'), nn: nota('nueva') };
+    }).sort((x, y) => (y.nn - y.na) - (x.nn - x.na));
+    tbL.innerHTML = filas.map(({ d, lugar, r, na, nn }) => `<tr>
+        <td><b>${lugar}</b> (${d.altitud} m)</td><td>${celdaTxt(d.actual, d.altitud)}</td><td>${celdaTxt(d.nueva, d.altitud)}</td><td>${nTxt(r)}</td>
+        <td>${cambio(r.viento.actual.mae, r.viento.nueva.mae, 1, ' km/h')}</td>
+        <td>${cambio(r.racha.actual.mae, r.racha.nueva.mae, 1, ' km/h')}</td>
+        <td>${cambio(r.dir.actual.mae, r.dir.nueva.mae, 0, '°')}</td>
+        <td>${cambio(na, nn, 2, '', true)}</td>
+    </tr>`).join('');
+
+    const mejor = filas.filter(f => f.nn.toFixed(2) > f.na.toFixed(2)).length, peor = filas.filter(f => f.nn.toFixed(2) < f.na.toFixed(2)).length;
+    document.getElementById('arome-celda-resumen').innerHTML = `With the new cell, <b>${mejor}</b> of ${filas.length} takeoffs get a better Global Score and <b>${peor}</b> a worse one.`;
+    const fechas = todos.map(it => it.fecha).sort();
+    document.getElementById('arome-celda-periodo').textContent = `Period: ${fechas[0]} to ${fechas[fechas.length - 1]}.`;
 }
 
 /* ---------------------------------------------------------------------
